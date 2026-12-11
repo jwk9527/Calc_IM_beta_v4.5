@@ -39,7 +39,22 @@ ADAPTERS = {
 }
 
 
-def _result_from_frame(frame, meta, extra_notes=None) -> HistoryResult:
+def _symbol_from_meta(meta, fallback: str | None = None) -> str | None:
+    if fallback:
+        return fallback
+    if not meta:
+        return None
+    if meta.get("symbol"):
+        return str(meta["symbol"])
+    key = str(meta.get("key") or "")
+    # cache key: {vendor}_{market}_{symbol}_{adj}
+    parts = key.split("_")
+    if len(parts) >= 4:
+        return parts[2]
+    return None
+
+
+def _result_from_frame(frame, meta, extra_notes=None, *, symbol: str | None = None) -> HistoryResult:
     source = (meta or {}).get("source") or frame.attrs.get("source") or "unknown"
     adjust_used = (meta or {}).get("adjust") or frame.attrs.get("adjust") or "unadjusted"
     notes: list[str] = []
@@ -51,7 +66,15 @@ def _result_from_frame(frame, meta, extra_notes=None) -> HistoryResult:
     frame2 = normalize_ohlcv(frame)
     # Re-run volume normalization on cached frames (older caches may lack a volume column).
     market = (meta or {}).get("market")
-    frame2, vol_notes = ensure_share_volume(frame2, market=market, source=str(source))
+    sym = _symbol_from_meta(meta, symbol)
+    frame2, vol_notes = ensure_share_volume(
+        frame2,
+        market=market,
+        source=str(source),
+        symbol=sym,
+        prior_notes=list(notes),
+        adjust=str(adjust_used),
+    )
     notes = list(notes) + [n for n in vol_notes if n not in notes]
     return HistoryResult(
         frame=frame2,
@@ -61,7 +84,13 @@ def _result_from_frame(frame, meta, extra_notes=None) -> HistoryResult:
     )
 
 
-def _persist(cache_key: str, result: HistoryResult, *, market: str | None = None) -> None:
+def _persist(
+    cache_key: str,
+    result: HistoryResult,
+    *,
+    market: str | None = None,
+    symbol: str | None = None,
+) -> None:
     frame = normalize_ohlcv(result.frame)
     fetched_through = frame["date"].max().date().isoformat()
     save_frame(
@@ -74,6 +103,7 @@ def _persist(cache_key: str, result: HistoryResult, *, market: str | None = None
             "adjust": result.adjust,
             "source_notes": " | ".join(result.notes),
             "market": market,
+            "symbol": symbol,
         },
     )
 
@@ -83,7 +113,12 @@ def _live_fetch(name: str, parsed: ParsedTicker, as_of: date, adjust: str) -> Hi
     result = adapter.fetch(parsed, as_of, adjust=adjust)
     result.frame = normalize_ohlcv(result.frame)
     result.frame, vol_notes = ensure_share_volume(
-        result.frame, market=parsed.market, source=result.source
+        result.frame,
+        market=parsed.market,
+        source=result.source,
+        symbol=parsed.symbol,
+        prior_notes=list(result.notes),
+        adjust=result.adjust,
     )
     result.notes = list(result.notes) + [n for n in vol_notes if n not in result.notes]
     return result
@@ -131,6 +166,7 @@ def fetch_price_history(
                                 f"history served from {name} cache "
                                 f"(fetched_through={fetched_through})"
                             ],
+                            symbol=parsed.symbol,
                         )
                         return result
                     if not ok:
@@ -145,7 +181,7 @@ def fetch_price_history(
                 result.frame, as_of, min_trading_days=min_trading_days
             )
             if ok:
-                _persist(cache_key, result, market=parsed.market)
+                _persist(cache_key, result, market=parsed.market, symbol=parsed.symbol)
                 return result
             errors.append(f"{name} live insufficient: {reason}")
         except Exception as exc:  # noqa: BLE001

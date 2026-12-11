@@ -23,8 +23,9 @@ METHOD_TITLE = "Method_1_GS_1806 (MDR + Liquidity Requirement)"
 # M1.md's ADV footnote ("missing days assumed 0") is intentionally not used.
 # L_days reuses step-1 ADV60 (NaN days skipped, then averaged; same valid-day rule).
 L_DAYS_ADV_CONVENTION = (
-    "L_days = |net shares| / step-1 ADV60, and equals S_Lq_Days60. "
-    "ADV60 skips NaN days then averages (same valid-day rule as get_portfolio). "
+    "L_days = |lot signed shares| / that lot's ADV60 (recomputed per leg; do not prefer "
+    "a netted S_Lq_Days60). ADV60 skips NaN days then averages in fetch. "
+    "If Excel adv60 == 0, LR = 100% of that leg's |MV|. Blank/negative adv60 is an error. "
     "M1.md's 'missing days assumed 0' convention is not used."
 )
 
@@ -100,21 +101,24 @@ SCHEDULES: dict[str, LiquiditySchedule] = {
 }
 
 IM_DEFINITION = (
-    "Default_Margin_Req = MDR × Market_Value + LiquidityReq, "
-    "where Market_Value = |net signed shares| × used-as-of unadjusted close "
-    "in the listing trading currency. MDR is not applied to portfolio-level "
-    "LMV/SMV/GMV/NMV aggregates."
+    "Default_Margin_Req = MDR + LR + Boxed Pairs. "
+    "MDR and LR use each pre-pairing lot's own signed shares and |MV| = |shares| × close "
+    "in the listing trading currency. Boxed addon attaches to the generating leg. "
+    "Rate denominators use pre-pairing original GMV of that scope."
 )
 
 NETTING_RULE = (
-    "Lots of the same underlying are netted first; one IM is computed on the residual. "
-    "The MDR rate follows the residual side (long vs short). "
-    "Q for L_days and Market_Value is the absolute net share quantity."
+    "M1 reads pre-pairing portfolio.lots. Same-security long and short are separate legs "
+    "for MDR and LR (no canonical_id netting first). Identical-security Boxed pairing runs "
+    "first on summed side quantities; remaining quantity may then DR-pair. "
+    "Each lot uses its own side for the MDR rate."
 )
 
 CURRENCY_RULE = (
-    "Each name's IM is reported in its listing trading currency. "
-    "Same-currency names may be summed. No FX conversion; no cross-currency total."
+    "Each lot's MDR/LR/Boxed is reported in its listing trading currency. "
+    "FX_perUSD is local currency per 1 USD (USD blank → 1). "
+    "USD total IM = sum over currencies of (currency IM / FX_perUSD). "
+    "Missing/invalid/inconsistent non-USD FX excludes that currency from the USD total."
 )
 
 

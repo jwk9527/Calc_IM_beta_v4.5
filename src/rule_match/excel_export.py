@@ -49,7 +49,7 @@ M1_NAME_COLS = [
     "l_days", "s_lq_days60",
     "mdr_rate", "mdr_amount",
     "lr_lt_1", "lr_lt_5", "lr_lt_10", "lr_lt_30", "lr_gt_30", "lr_ttl",
-    "im", "im_pct_of_mv", "status", "error",
+    "boxed_amount", "im", "im_pct_of_mv", "lot_id", "status", "error",
 ]
 
 M1_NAME_HEADERS = {
@@ -64,6 +64,7 @@ M1_NAME_HEADERS = {
     "lr_lt_30": "LR_<30",
     "lr_gt_30": "LR_>30",
     "lr_ttl": "LR_ttl",
+    "boxed_amount": "Boxed_amount",
     "im": "Default_Margin_Req",
     "im_pct_of_mv": "IM_pct_of_MV",
 }
@@ -228,9 +229,9 @@ def _m1_currency_frame(m1: M1Result) -> pd.DataFrame:
         rows.append(rec)
     cols = [
         "trading_currency", "n_names", "n_ok", "n_error",
-        "market_value_total", "mdr_total", "lr_ttl_total", "im_total", "notes",
+        "market_value_total", "mdr_total", "lr_ttl_total", "boxed_total", "im_total", "gmv_total", "notes",
     ]
-    return _frame(rows, cols).rename(columns={"im_total": "Default_Margin_Req_total", "lr_ttl_total": "LR_ttl_total", "mdr_total": "MDR_total", "market_value_total": "Market_Value_total"})
+    return _frame(rows, cols).rename(columns={"im_total": "Default_Margin_Req_total", "lr_ttl_total": "LR_ttl_total", "boxed_total": "Boxed_total", "mdr_total": "MDR_total", "market_value_total": "Market_Value_total", "gmv_total": "GMV_total"})
 
 
 def _portfolio_currency_frame(portfolio: PortfolioResult) -> pd.DataFrame:
@@ -275,17 +276,17 @@ def _m2_names_frame(m2: M2Result) -> pd.DataFrame:
         rec["flags"] = " | ".join(x.flags or [])
         rows.append(rec)
     return _frame(rows, M2_NAME_COLS).rename(columns={
-        "v_i": "V_i",
+        "v_i": "Leg_abs_MV_USD",
         "residual_notional": "residual_notional",
         "d_i": "d_i",
         "hv90": "HV90",
-        "base_i": "base_i",
-        "a_liq": "A_liq",
-        "a_pos": "A_pos",
-        "a_vol": "A_vol",
-        "a_sector": "A_sector",
-        "im": "IM_i",
-        "im_pct_of_v": "IM_vs_V_i",
+        "base_i": "Leg_Base_USD",
+        "a_liq": "Liquidity_USD",
+        "a_pos": "Position_USD",
+        "a_vol": "Volatility_USD",
+        "a_sector": "Sector_USD",
+        "im": "Leg_IM_USD",
+        "im_pct_of_v": "IM_vs_Leg_abs_MV_USD",
     })
 
 

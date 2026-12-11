@@ -92,29 +92,118 @@ VOL_THRESHOLD = 0.80
 CURRENCY_ORDER = ("USD", "HKD", "CNY")
 
 CURRENCY_RULE = (
-    "Each name's IM is reported in its listing trading currency. "
-    "Same-currency names may be summed. No FX conversion; no cross-currency total."
+    "M2 computes a unified USD portfolio. Each usable leg is converted with "
+    "FX_perUSD (local per 1 USD; USD blank → 1). Missing/non-positive FX on a "
+    "non-USD row excludes that row from USD calculations. Per-currency totals, "
+    "when shown, are USD amounts attributed back to that currency's legs — not "
+    "independently computed local-currency books."
 )
 
 NETTING_RULE = (
-    "Lots of the same underlying are netted first; one IM is computed on the residual. "
-    "V_i is |signed_mv| of the net name; G is the same-currency GMV."
+    "Same-security long and short legs are not netted. Prefer portfolio.lots when "
+    "non-empty (else underlyings). Each leg keeps its sign. Security-level measures "
+    "(liquidity Q, position Leg |MV| USD, concentration max, small-cap r) sum absolute values "
+    "across that security's legs. ADR marked by DR_hedge_flag is not merged into the "
+    "same security's long/short legs."
 )
 
 ADDON_NOTIONAL_RULE = (
     "Every add-on (liquidity, position concentration, sector concentration, volatility) "
-    "is applied to full notional V_i / G, not to residual notional V_i × (1 − base_rate). "
-    "base_rate = M_base / G is used only to allocate base_i = base_rate × V_i. "
-    "Total IM may exceed V_i."
+    "is applied to full notional Leg |MV| USD / G, not to residual notional Leg |MV| USD × (1 − base_rate). "
+    "base_rate = M_base / G is used only to allocate Leg Base USD = base_rate × Leg |MV| USD. "
+    "Total IM may exceed Leg |MV| USD."
 )
 
 INDUSTRIAL_RULE = (
-    "Industrial is optional free text (as typed, after trim) within a currency. "
-    "The program may prefix an internal tag such as usd_ind_…. "
-    "If every name in the Positions table is blank, a flat 10% sector add-on "
-    "applies on full V_i. Otherwise empty names in a currency form "
-    "one <ccy>_ind_null basket and go through the official sector schedule."
+    "Industrial is optional free text (as typed, after trim) and is read as an Industry "
+    "Group. It is mapped to an Industry Sector using the Industry Sector / Industry Group "
+    "table (M5_a screenshot; rates of that table are NOT used by M2). An input that is "
+    "already an Industry Sector name maps to that sector. Sector baskets are grouped by "
+    "the mapped sector across currencies in unified USD (no currency-split baskets). "
+    "Filled text not in the table (including former free-text / alias labels) is packed "
+    "into one shared outside-list basket ind_unlisted; no M5 r_s rate is applied. Blank "
+    "industrial also belongs to that outside-list basket (no separate ind_null basket). "
+    "Internal display tags look like ind_…. If every Positions row is blank, a flat 10% "
+    "sector add-on applies on each leg's full Leg |MV| USD (insurance; unchanged). "
+    "Otherwise blank legs join ind_unlisted and go through the official sector schedule "
+    "on portfolio USD GMV."
 )
+
+# Industry Sector → Industry Groups (HSBC Industry Sector / Industry Group table).
+# Only the classification is used by M2; the table's r_s rates belong to M5 only.
+SECTOR_INDUSTRY_GROUPS: dict[str, tuple[str, ...]] = {
+    "Basic Materials": (
+        "Chemicals", "Forest Products & Paper", "Iron / Steel", "Mining",
+    ),
+    "Consumer Non-Cyclical": (
+        "Agriculture", "Beverages", "Biotechnology", "Commercial Services",
+        "Cosmetics / Personal Care", "Food", "Healthcare-Products",
+        "Healthcare-Services", "Household Products/Wares", "Pharmaceuticals",
+    ),
+    "Utilities": ("Electric", "Gas", "Water"),
+    "Diversified": ("Holding Companies-Diversified",),
+    "Communications": ("Advertising", "Internet", "Media", "Telecommunications"),
+    "Industrial": (
+        "Aerospace / Defence", "Building Materials", "Electrical Compo & Equip",
+        "Electronics", "Engineering & Construction", "Environmental Control",
+        "Hand/Machine Tools", "Machinery-Construct & Mining", "Machinery-Diversified",
+        "Metal Fabricate / Hardware", "Miscellaneous Manufacturing",
+        "Packaging & Containers", "Shipbuilding", "Transportation", "Trucking & Leasing",
+    ),
+    "Technology": ("Computers", "Office / Business Equip", "Semiconductors", "Software"),
+    "Energy": (
+        "Coal", "Energy-Alternate Sources", "Oil & Gas", "Oil & Gas Services", "Pipelines",
+    ),
+    "Financial": (
+        "Banks", "Closed-end Funds", "Country Funds - Closed-end",
+        "Diversified Financial Services", "Insurance", "Investment Companies",
+        "Real Estate", "REITS", "Savings & Loans", "Venture Capital",
+    ),
+    "Consumer Cyclical": (
+        "Airlines", "Apparel", "Auto Manufacturers", "Auto Parts & Equipment",
+        "Distribution / Wholesale", "Entertainment", "Food Service", "Home Builders",
+        "Home Furnishings", "Housewares", "Leisure Time", "Lodging",
+        "Office Furnishings", "Retail", "Storage / Warehousing", "Textiles",
+        "Toys / Games / Hobbies",
+    ),
+}
+
+# Spellings of sector names as printed in the table (with comma).
+SECTOR_NAME_ALIASES: dict[str, str] = {
+    "Consumer, Non-cyclical": "Consumer Non-Cyclical",
+    "Consumer, Cyclical": "Consumer Cyclical",
+}
+
+
+def _industry_lookup_key(text: str) -> str:
+    return " ".join(text.split()).lower()
+
+
+# Shared basket label for filled industrial values outside the table.
+UNLISTED_SECTOR_LABEL = "unlisted"
+
+INDUSTRY_TO_SECTOR: dict[str, str] = {}
+for _sector, _groups in SECTOR_INDUSTRY_GROUPS.items():
+    INDUSTRY_TO_SECTOR[_industry_lookup_key(_sector)] = _sector
+    for _g in _groups:
+        INDUSTRY_TO_SECTOR[_industry_lookup_key(_g)] = _sector
+for _alias, _sector in SECTOR_NAME_ALIASES.items():
+    INDUSTRY_TO_SECTOR[_industry_lookup_key(_alias)] = _sector
+del _sector, _groups, _g, _alias
+
+
+def map_industry_to_sector(industry: str | None) -> str:
+    """Industry Group (or sector name) → Industry Sector label used as basket key.
+
+    Blank → UNLISTED_SECTOR_LABEL as well (blank counts as outside the list).
+    Filled text that is not in the table (not one of the 73 Industry Groups or 10
+    Industry Sector names) → UNLISTED_SECTOR_LABEL, the same shared outside-list basket.
+    The all-blank flat 10% insurance is decided by the engine before baskets are formed.
+    """
+    label = (industry or "").strip()
+    if not label:
+        return UNLISTED_SECTOR_LABEL
+    return INDUSTRY_TO_SECTOR.get(_industry_lookup_key(label), UNLISTED_SECTOR_LABEL)
 
 
 @dataclass(frozen=True)
@@ -170,10 +259,19 @@ def small_cap_line_for(market: str, currency: str) -> float | None:
 
 
 def sector_tag(currency: str, industry: str) -> str:
-    """Internal tag, e.g. usd_ind_Tech or usd_ind_null. The user does not type this."""
-    ccy = (currency or "").strip().lower() or "unk"
-    label = (industry or "").strip() or "null"
-    return f"{ccy}_ind_{label}"
+    """Internal display tag, e.g. ind_Technology or ind_unlisted.
+
+    ``currency`` is accepted for call compatibility and does not split baskets;
+    sector concentration groups by mapped Industry Sector across the unified USD
+    book. Blank or filled text outside the table shares the tag ``ind_unlisted``.
+    """
+    label = map_industry_to_sector(industry) or "null"
+    return f"ind_{label}"
+
+
+def industry_basket_key(industry: str) -> str:
+    """Grouping key for sector concentration (cross-currency, unified USD)."""
+    return sector_tag("", industry)
 
 
 def parameters_used() -> dict:

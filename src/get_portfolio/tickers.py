@@ -90,11 +90,10 @@ def parse_ticker(raw: str, market_hint: str | None = None) -> ParsedTicker:
         suffix = match.group("suffix").upper()
         suffix_market = _SUFFIX_TO_MARKET[suffix]
         exchange_from_suffix = _exchange_from_suffix(suffix)
-        if hint and hint != suffix_market:
-            raise ValueError(
-                f"Ticker {raw!r} suffix implies market {suffix_market}, "
-                f"but market={hint} was selected."
-            )
+        # A venue suffix identifies the listing market. A differing market input
+        # (e.g. 981.HK entered with market=CN, meaning the BBG parent country)
+        # must not block parsing; the caller may read the entered market via
+        # entered_parent_country() and use it as parent_country.
 
     market = suffix_market or hint or _infer_market(body)
     if market not in MARKET_UNIVERSE:
@@ -127,6 +126,31 @@ def parse_ticker(raw: str, market_hint: str | None = None) -> ParsedTicker:
         canonical_id=canonical,
         sina_symbol=sina_symbol,
     )
+
+
+def entered_parent_country(raw: str, market_hint: str | None) -> str | None:
+    """Entered market (normalized US / HK / CN) when it conflicts with the venue suffix.
+
+    Returns None when the ticker has no venue suffix, the market input is blank,
+    or the entered market equals the suffix-derived listing market. In those cases
+    parent_country keeps its existing listing-market default.
+    """
+    if raw is None or not str(raw).strip():
+        return None
+    if market_hint is None or str(market_hint).strip() == "":
+        return None
+    text = str(raw).strip().upper().replace(" ", "").replace("/", ".")
+    match = _SUFFIX_RE.match(text)
+    if not match:
+        return None
+    try:
+        hint = _normalize_market_hint(market_hint)
+    except ValueError:
+        return None
+    suffix_market = _SUFFIX_TO_MARKET[match.group("suffix").upper()]
+    if hint and hint != suffix_market:
+        return hint
+    return None
 
 
 def _normalize_market_hint(hint: str | None) -> str | None:

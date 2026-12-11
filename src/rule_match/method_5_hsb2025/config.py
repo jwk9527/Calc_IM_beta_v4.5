@@ -179,10 +179,14 @@ SECTOR_RATE = {
     "Technology": 0.09,
 }
 
-# Map free-text `industrial` (Industry Group or sector alias) → HSBC Industry Sector.
-# Unknown / blank industrial → own sector bucket at UNKNOWN_SECTOR_RATE (9%), not Diversified 0%.
+# Map `industrial` (Industry Group or Industry Sector name printed in the screenshot
+# table) → HSBC Industry Sector.
+# Filled industrial not in the table → one shared bucket UNLISTED_INDUSTRIAL_BUCKET
+# at UNKNOWN_SECTOR_RATE (9%). Blank industrial joins the same outside-list bucket.
 UNKNOWN_SECTOR_RATE = 0.09
-BLANK_INDUSTRIAL_BUCKET = "Unknown:(blank)"
+# Kept as an alias of the shared outside-list bucket (blank is outside the list).
+BLANK_INDUSTRIAL_BUCKET = "Unknown:unlisted"
+UNLISTED_INDUSTRIAL_BUCKET = "Unknown:unlisted"
 
 INDUSTRIAL_TO_SECTOR: dict[str, str] = {
     # --- Industry Groups from HSBC screenshot ---
@@ -269,38 +273,22 @@ INDUSTRIAL_TO_SECTOR: dict[str, str] = {
     "storage / warehousing": "Consumer Cyclical",
     "textiles": "Consumer Cyclical",
     "toys / games / hobbies": "Consumer Cyclical",
-    # --- Non-conflicting sector-name / common aliases ---
+    # --- Industry Sector names as printed in the screenshot table ---
+    # Former common aliases not printed on the table (e.g. Tech, Financials,
+    # Industrials, healthcare, staples, oil, bank) are NOT in the table and go to
+    # the shared outside-list bucket UNLISTED_INDUSTRIAL_BUCKET.
     "consumer non-cyclical": "Consumer Non-Cyclical",
     "consumer, non-cyclical": "Consumer Non-Cyclical",
-    "consumer noncyclical": "Consumer Non-Cyclical",
-    "consumer staples": "Consumer Non-Cyclical",
-    "staples": "Consumer Non-Cyclical",
-    "healthcare": "Consumer Non-Cyclical",
-    "health care": "Consumer Non-Cyclical",
     "diversified": "Diversified",
     "industrial": "Industrial",
-    "industrials": "Industrial",
     "utilities": "Utilities",
-    "utility": "Utilities",
     "communications": "Communications",
-    "communication": "Communications",
-    "telecom": "Communications",
-    "telecommunication": "Communications",
     "consumer cyclical": "Consumer Cyclical",
     "consumer, cyclical": "Consumer Cyclical",
-    "consumer discretionary": "Consumer Cyclical",
-    "discretionary": "Consumer Cyclical",
     "basic materials": "Basic Materials",
-    "materials": "Basic Materials",
     "energy": "Energy",
-    "oil": "Energy",
     "financial": "Financial",
-    "financials": "Financial",
-    "bank": "Financial",
     "technology": "Technology",
-    "tech": "Technology",
-    "information technology": "Technology",
-    "it": "Technology",
 }
 
 # Aliases → canonical Country of Risk names used in tables.
@@ -603,8 +591,9 @@ UNCOVERED_RULE = (
 
 ASSUMPTIONS = (
     "ETF rows assumed pre-split into single-name equities. "
-    "Unknown or blank industrial → own sector bucket at 9% sector rate (not Diversified 0%); "
-    "each distinct unrecognized industrial string is its own bucket. "
+    "Filled industrial not in the Industry Sector / Industry Group table → one shared "
+    "outside-list sector bucket (Unknown:unlisted) at 9% sector rate; blank industrial "
+    "joins that same bucket at 9% (not Diversified 0%). "
     "Unknown Country of Risk → excluded from rated base/country groups with note. "
     "Stress multiplier default OFF (k_t=1); Excel/meta M5_stress_flag enables k_t=1.5. "
     "k_t multiplies only pre-stress N+D (and FI base if present); equity add-ons, FX, and uncovered carve are outside k_t. "
@@ -641,26 +630,32 @@ def base_group_for(country: str | None) -> str | None:
     return BASE_GROUP_COUNTRIES.get(country)
 
 
+def _industrial_lookup_key(text: str) -> str:
+    return " ".join(text.split()).lower()
+
+
 def map_industrial(raw: str | None) -> tuple[str, bool]:
     """Return (sector_bucket_key, unknown_flag).
 
-    Known Industry Group / alias → HSBC sector name, unknown_flag=False.
-    Blank / unrecognized → distinct Unknown:* bucket, unknown_flag=True (9% rate).
+    Industry Group / Industry Sector name printed in the table → HSBC sector name,
+    unknown_flag=False (case and extra spaces ignored).
+    Filled text not in the table → shared UNLISTED_INDUSTRIAL_BUCKET, unknown_flag=True (9%).
+    Blank → same UNLISTED_INDUSTRIAL_BUCKET, unknown_flag=True (9%).
     """
     if raw is None:
-        return BLANK_INDUSTRIAL_BUCKET, True
+        return UNLISTED_INDUSTRIAL_BUCKET, True
     text = str(raw).strip()
     if not text or text.lower() in {"nan", "none", "null"}:
-        return BLANK_INDUSTRIAL_BUCKET, True
-    key = text.lower().strip()
+        return UNLISTED_INDUSTRIAL_BUCKET, True
+    key = _industrial_lookup_key(text)
     if key in INDUSTRIAL_TO_SECTOR:
         return INDUSTRIAL_TO_SECTOR[key], False
     # Direct HSBC sector name
     for sector in SECTOR_RATE:
-        if sector.lower() == key:
+        if _industrial_lookup_key(sector) == key:
             return sector, False
-    # Preserve original text so distinct unknowns are not merged
-    return f"Unknown:{text}", True
+    # All filled values outside the table share one bucket
+    return UNLISTED_INDUSTRIAL_BUCKET, True
 
 
 def fx_base_rate(ccy: str, *, base_currency: str) -> float | None:

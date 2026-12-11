@@ -97,7 +97,13 @@ class TencentHistoryAdapter:
         except Exception as exc:  # noqa: BLE001
             raise HistoryError(f"tencent/akshare TX A-share history failed: {exc}") from exc
         frame = normalize_ohlcv(df)
-        frame, vol_notes = ensure_share_volume(frame, market="CN", source="akshare.stock_zh_a_hist_tx")
+        frame, vol_notes = ensure_share_volume(
+            frame,
+            market="CN",
+            source="akshare.stock_zh_a_hist_tx",
+            symbol=parsed.symbol,
+            adjust=("qfq" if adj == "qfq" else "unadjusted"),
+        )
         label = "qfq" if adj == "qfq" else "unadjusted"
         return HistoryResult(
             frame=frame,

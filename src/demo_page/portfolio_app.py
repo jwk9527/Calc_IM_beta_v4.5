@@ -17,8 +17,10 @@ if str(SRC) not in sys.path:
 from get_portfolio.engine import build_portfolio
 from get_portfolio.models import PositionInput
 from get_portfolio.portfolio_excel import (
+    FIXED_AY_COLUMNS,
     FORMAT_ID,
     PORTFOLIO_COLUMNS,
+    portfolio_rows,
     portfolio_excel_bytes,
     read_portfolio_excel,
     write_portfolio_excel,
@@ -27,11 +29,17 @@ from rule_match.snapshot import save_snapshot
 
 
 SAMPLE_ROWS = [
-    {"ticker": "AAPL", "quantity": 1000, "side": "long", "market": "US", "industrial": "Tech"},
-    {"ticker": "AAPL", "quantity": 200, "side": "short", "market": "US", "industrial": "Tech"},
-    {"ticker": "00700.HK", "quantity": 500, "side": "short", "market": "HK", "industrial": ""},
-    {"ticker": "600519.SH", "quantity": 100, "side": "long", "market": "CN", "industrial": "白酒"},
-    {"ticker": "000001.SZ", "quantity": 2000, "side": "short", "market": "CN", "industrial": "银行"},
+    {"ticker": "AIZ", "quantity": 10000, "side": "long", "market": "US", "industrial": "保险"},
+    {"ticker": "C", "quantity": 10000, "side": "short", "market": "US", "industrial": "银行页"},
+    {"ticker": "CSGP", "quantity": 10000, "side": "short", "market": "US", "industrial": "房地产服务"},
+    {"ticker": "EXE", "quantity": 10000, "side": "long", "market": "US", "industrial": "油气供应链"},
+    {"ticker": "VRTX", "quantity": 10000, "side": "short", "market": "US", "industrial": "生物科技于制药"},
+
+    {"ticker": "301217", "quantity": 10000, "side": "long", "market": "CN", "industrial": "金属与矿业"},
+    {"ticker": "601360", "quantity": 10000, "side": "short", "market": "CN", "industrial": "银行页"},
+    {"ticker": "688981", "quantity": 10000, "side": "long", "market": "CN", "industrial": "半导体"},
+    {"ticker": "600930", "quantity": 10000, "side": "long", "market": "CN", "industrial": "公共电力事业"},
+    {"ticker": "981.HK", "quantity": 10000, "side": "short", "market": "US", "industrial": "半导体"},
 ]
 
 POSITION_COLUMN_ORDER = ["ticker", "quantity", "side", "market", "industrial"]
@@ -78,8 +86,10 @@ def _rows_to_positions(df: pd.DataFrame) -> list[PositionInput]:
                     ticker=str(ticker),
                     quantity=rec.get("quantity", 0),
                     side=str(rec.get("side", "long")),
-                    market=None if pd.isna(rec.get("market")) or str(rec.get("market")).strip() == "" else str(rec.get("market")),
-                    industrial=None if "industrial" not in rec or pd.isna(rec.get("industrial")) else str(rec.get("industrial")),
+                    market=None if pd.isna(rec.get("market")) or 
+                        str(rec.get("market")).strip() == "" else str(rec.get("market")),
+                    industrial=None if "industrial" not in rec or 
+                        pd.isna(rec.get("industrial")) else str(rec.get("industrial")),
                     lot_id=f"L{i+1}",
                 )
             )
@@ -106,6 +116,15 @@ def _store_book(result, *, snapshot_dir: str | None = None, source: str) -> None
     st.session_state.pop("last_method_label", None)
 
 
+def portfolio_ay_frame(result) -> pd.DataFrame:
+    """A–Y block of the concise portfolio list: one row per net underlying.
+
+    Same rows and values as columns A–Y of the downloadable portfolio_list.xlsx,
+    so the table can be copied and pasted into an Excel test list.
+    """
+    return pd.DataFrame(portfolio_rows(result), columns=FIXED_AY_COLUMNS)
+
+
 def _render_book(result) -> None:
     st.divider()
     source = st.session_state.get("last_book_source") or "unknown"
@@ -127,6 +146,19 @@ def _render_book(result) -> None:
     if err_lots:
         st.error("Some names failed. The rest of the book is still shown.")
         st.table(pd.DataFrame([{"lot": x.lot_id, "ticker": x.input_ticker, "error": x.error} for x in err_lots]))
+
+    st.subheader("Portfolio list · columns A–Y")
+    st.caption(
+        "One row per net underlying, same columns and order as A–Y of the portfolio Excel "
+        "(`ticker` … `parent_country`). Select the table and copy (or use its download icon) "
+        "to paste into the test list. `market` is the listing market; if the entered market "
+        "differed from the ticker suffix (e.g. 981.HK with market=CN), the entered market is "
+        "written to `parent_country`."
+    )
+    ay = portfolio_ay_frame(result)
+    st.dataframe(ay, width="stretch", hide_index=True)
+    with st.expander("Copy A–Y as tab-separated text (paste into Excel)"):
+        st.code(ay.to_csv(sep="\t", index=False), language=None)
 
     st.subheader("Lots")
     lots = pd.DataFrame([x.to_dict() for x in result.lots])
@@ -333,7 +365,8 @@ def render() -> None:
                 ),
                 "industrial": st.column_config.TextColumn(
                     "Industrial", required=False,
-                    help="Optional industry name (Chinese or English). Leave blank if unknown. Do not type currency tags.",
+                    help="Optional industry name (Chinese or English). " \
+                    "Leave blank if unknown. Do not type currency tags.",
                 ),
             },
             key="book_editor",

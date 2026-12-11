@@ -454,7 +454,7 @@ def _compute_sleeve_components(rows: list[_Pos], *, currency: str) -> None:
     if dgmv > 0:
         by_sector: dict[str, list[_Pos]] = defaultdict(list)
         for r in dev_members:
-            sector = r.sector or cfg.BLANK_INDUSTRIAL_BUCKET
+            sector = r.sector or cfg.UNLISTED_INDUSTRIAL_BUCKET
             by_sector[sector].append(r)
         for sector, members in by_sector.items():
             sgm = sum(r.covered_p for r in members)

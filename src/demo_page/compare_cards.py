@@ -62,6 +62,23 @@ def m1_gmv_from_names(result, portfolio) -> dict[str, tuple[float | None, float 
     return out
 
 
+
+def _m2_attributed_usd_to_local(portfolio, figures: dict) -> dict:
+    """Turn M2 USD-attributed currency totals back into local-currency amounts."""
+    from demo_page.compare_fx import resolve_currency_fx
+
+    fx_map = resolve_currency_fx(portfolio)
+    out = {}
+    for ccy, (combined, gmv, vs) in figures.items():
+        fx = fx_map.get((ccy or "").strip().upper())
+        if fx is not None and fx.convertible and fx.rate:
+            rate = float(fx.rate)
+            combined = None if combined is None else float(combined) * rate
+            gmv = None if gmv is None else float(gmv) * rate
+        out[ccy] = (combined, gmv, vs)
+    return out
+
+
 def figures_for_methods(
     portfolio,
     *,
@@ -88,6 +105,12 @@ def figures_for_methods(
             figures = m1_gmv_from_names(result, portfolio)
         else:
             figures = combined_by_currency(method_label, result)
+        if method_label == "M2_CITI_19":
+            # M2 by_currency stores USD amounts attributed to that currency's legs.
+            # Compare cards and the USD total still treat by-currency Combined_Req
+            # as local currency and divide by FX_perUSD, so convert the attribution
+            # back to local: local = USD × FX_perUSD.
+            figures = _m2_attributed_usd_to_local(portfolio, figures)
         cards.append((method_label, figures))
     return cards, ccy, errors
 

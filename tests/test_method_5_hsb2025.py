@@ -384,12 +384,12 @@ def test_map_industrial_screenshot_and_unknown_9pct():
     assert cfg.map_industrial("Holding Companies-Diversified") == ("Diversified", False)
     sector, unknown = cfg.map_industrial("半导体")
     assert unknown is True
-    assert sector.startswith("Unknown:")
+    assert sector == cfg.UNLISTED_INDUSTRIAL_BUCKET == "Unknown:unlisted"
     blank, blank_unknown = cfg.map_industrial(None)
     assert blank_unknown is True
-    assert blank == cfg.BLANK_INDUSTRIAL_BUCKET
+    assert blank == cfg.UNLISTED_INDUSTRIAL_BUCKET
 
-    # Distinct unknowns stay separate buckets; blank has its own; rate 9% on DEV sleeve
+    # Unlisted filled values and blanks share one outside-list bucket; rate 9% on DEV sleeve
     names = [
         _u("A", "US", "USD", 5, 10, parent_country="US", hv90=0.3, adv90=1e9, industrial="半导体"),
         _u("B", "US", "USD", 5, 10, parent_country="US", hv90=0.3, adv90=1e9, industrial="银行业"),
@@ -413,9 +413,9 @@ def test_map_industrial_screenshot_and_unknown_9pct():
         )
     res = apply_method_5_hsb2025(_portfolio(names))
     by_id = {n.canonical_id: n for n in res.names}
-    assert by_id["A"].sector == "Unknown:半导体"
-    assert by_id["B"].sector == "Unknown:银行业"
-    assert by_id["C"].sector == cfg.BLANK_INDUSTRIAL_BUCKET
+    assert by_id["A"].sector == "Unknown:unlisted"
+    assert by_id["B"].sector == "Unknown:unlisted"
+    assert by_id["C"].sector == "Unknown:unlisted"
     assert by_id["D"].sector == "Financial"
     assert any("9%" in note or "0.09" in note or "sector rate" in note for note in by_id["A"].notes)
 
@@ -514,3 +514,46 @@ def test_dr_pair_issuer_merge_for_net_equity_and_section_27():
     assert res2.net_equity is None
     assert not any("issuer_gt_50pct" in f for n in res2.names for f in (n.flags or []))
 
+
+
+def test_m5_unlisted_and_blank_share_bucket_charged_9pct():
+    # A/B unlisted filled, C blank → one bucket SGMV = 150; D Technology 50; pads? none.
+    names = [
+        _u("A", "US", "USD", 5, 10, parent_country="US", hv90=0.3, adv90=1e9, industrial="银行"),
+        _u("B", "US", "USD", 5, 10, parent_country="US", hv90=0.3, adv90=1e9, industrial="白酒"),
+        _u("C", "US", "USD", 5, 10, parent_country="US", hv90=0.3, adv90=1e9, industrial=None),
+        _u("D", "US", "USD", 5, 10, parent_country="US", hv90=0.3, adv90=1e9, industrial="Technology"),
+    ]
+    res = apply_method_5_hsb2025(_portfolio(names))
+    by_id = {n.canonical_id: n for n in res.names}
+    assert {by_id[k].sector for k in "ABC"} == {"Unknown:unlisted"}
+    assert by_id["D"].sector == "Technology"
+    # Each 50 position exceeds 10% of GMV 200 → covered 20 each (10% carve-out).
+    # DGMV = 80; unlisted SGMV = 60 → (60 - 0.25*80) * 9% = 3.6
+    unlisted_addon = sum(by_id[k].sector_addon or 0 for k in "ABC")
+    assert unlisted_addon == pytest.approx((60.0 - 0.25 * 80.0) * 0.09)
+    # Same book with the three legs labelled Financial (9% sector) gives the same addon.
+    fin = [
+        _u("A", "US", "USD", 5, 10, parent_country="US", hv90=0.3, adv90=1e9, industrial="Banks"),
+        _u("B", "US", "USD", 5, 10, parent_country="US", hv90=0.3, adv90=1e9, industrial="Insurance"),
+        _u("C", "US", "USD", 5, 10, parent_country="US", hv90=0.3, adv90=1e9, industrial="Financial"),
+        _u("D", "US", "USD", 5, 10, parent_country="US", hv90=0.3, adv90=1e9, industrial="Technology"),
+    ]
+    res_fin = apply_method_5_hsb2025(_portfolio(fin))
+    fin_addon = sum(n.sector_addon or 0 for n in res_fin.names if n.canonical_id in "ABC")
+    assert unlisted_addon == pytest.approx(fin_addon)
+    # Technology SGMV = 50 < 50 → 0
+    assert (by_id["D"].sector_addon or 0) == pytest.approx(0.0)
+
+
+def test_m5_former_aliases_are_outside_list_and_table_names_still_map():
+    for alias in ("Tech", "Financials", "Industrials", "healthcare", "staples", "oil", "bank",
+                  "IT", "materials", "telecom", "utility"):
+        assert cfg.map_industrial(alias) == ("Unknown:unlisted", True)
+    for sector in cfg.SECTOR_RATE:
+        assert cfg.map_industrial(sector) == (sector, False)
+    assert cfg.map_industrial("Consumer, Non-cyclical") == ("Consumer Non-Cyclical", False)
+    assert cfg.map_industrial("Consumer, Cyclical") == ("Consumer Cyclical", False)
+    assert cfg.map_industrial("  semiconductors ") == ("Technology", False)
+    assert cfg.map_industrial("Aerospace / Defence") == ("Industrial", False)
+    assert cfg.map_industrial("") == ("Unknown:unlisted", True)

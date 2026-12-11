@@ -102,7 +102,7 @@ def liquidity_addon(
     """
     full = max(0.0, float(v_i))
     if d_missing or d is None or (isinstance(d, float) and not math.isfinite(d)):
-        return full, "missing ADV90 treated as d≥5 (100% liquidity add-on on full V_i)"
+        return full, "missing ADV90 treated as d≥5 (100% liquidity add-on on full Leg |MV| USD)"
     days = float(d)
     if days <= LIQ_D_ZERO:
         return 0.0, None

@@ -17,10 +17,61 @@ WEIGHT_MAX = 1.0
 
 
 def apply_qty_step(current: float, direction: int) -> float:
-    """Add ``direction * 100`` to the current signed quantity. Crossing 0 flips the side."""
+    """Add ``direction * 100`` to the current signed quantity (unbounded).
+
+    Crossing 0 flips the side. Step 4 Qty page must call
+    ``apply_qty_step_bounded`` / ``clamp_qty_to_initial_side`` instead so the
+    initial locked-book side cannot reverse. Weight page does not use this.
+    """
     if direction not in (-1, 1):
         raise ValueError("direction must be +1 (up) or -1 (down).")
     return float(current) + direction * QTY_STEP
+
+
+def clamp_qty_to_initial_side(qty: float, initial_signed: float) -> tuple[float, bool]:
+    """Clamp a signed qty to the side of the locked book's initial shares.
+
+    Rules (based on INITIAL signed shares, not the current edited value):
+    - initial < 0: upper bound 0 (cannot become long)
+    - initial > 0: lower bound 0 (cannot become short)
+    - initial == 0: lock at 0 (cannot open a new long or short)
+
+    Returns ``(clamped, was_clamped)``.
+    """
+    raw_ok = True
+    try:
+        value = float(qty)
+    except (TypeError, ValueError):
+        value = 0.0
+        raw_ok = False
+    if not np.isfinite(value):
+        value = 0.0
+        raw_ok = False
+
+    try:
+        initial = float(initial_signed)
+    except (TypeError, ValueError):
+        initial = 0.0
+    if not np.isfinite(initial):
+        initial = 0.0
+
+    if initial == 0.0:
+        clamped = 0.0
+    elif initial > 0.0:
+        clamped = max(0.0, value)
+    else:
+        clamped = min(0.0, value)
+    return clamped, (not raw_ok) or clamped != value
+
+
+def apply_qty_step_bounded(
+    current: float,
+    direction: int,
+    initial_signed: float,
+) -> tuple[float, bool]:
+    """Step ±100 then clamp to the locked book's initial side. For Step 4 Qty only."""
+    stepped = apply_qty_step(current, direction)
+    return clamp_qty_to_initial_side(stepped, initial_signed)
 
 
 def clamp_weight(weight: float) -> tuple[float, bool]:

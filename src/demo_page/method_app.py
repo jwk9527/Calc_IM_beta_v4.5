@@ -14,6 +14,9 @@ from rule_match.combined_req import (
     build_combined_req,
 )
 from demo_page.methods_registry import METHOD_OPTIONS, apply_method
+from demo_page.im_waterfall import render_im_waterfall
+from rule_match.method_1_gs_1806.visual import build_m1_waterfall_data
+from rule_match.method_2_citi_19.visual import build_m2_waterfall_data
 from rule_match.excel_export import excel_bytes
 from rule_match.method_1_gs_1806.config import parameters_used as m1_parameters_used
 from rule_match.method_2_citi_19.config import parameters_used as m2_parameters_used
@@ -231,11 +234,11 @@ def _render_m1(portfolio, m1) -> None:
         st.success(f"Snapshot written to `{run_dir}`.")
 
     name_cols = [
-        "canonical_id", "market_label", "market_class", "trading_currency",
+        "canonical_id", "lot_id", "market_label", "market_class", "trading_currency",
         "residual_side", "abs_net_shares", "used_as_of", "close", "market_value",
         "adv60", "l_days", "s_lq_days60", "mdr_rate", "mdr_amount",
         "lr_lt_1", "lr_lt_5", "lr_lt_10", "lr_lt_30", "lr_gt_30", "lr_ttl",
-        "im", "im_pct_of_mv", "status", "error",
+        "boxed_amount", "im", "im_pct_of_mv", "status", "error",
     ]
     names = pd.DataFrame([x.to_dict() for x in m1.names])
     if not names.empty:
@@ -245,7 +248,7 @@ def _render_m1(portfolio, m1) -> None:
             "mdr_amount": "MDR_amount",
             "lr_lt_1": "LR_<1", "lr_lt_5": "LR_<5", "lr_lt_10": "LR_<10",
             "lr_lt_30": "LR_<30", "lr_gt_30": "LR_>30", "lr_ttl": "LR_ttl",
-            "im": "Default_Margin_Req", "im_pct_of_mv": "IM_pct_of_MV",
+            "boxed_amount": "Boxed", "im": "Default_Margin_Req", "im_pct_of_mv": "IM_pct_of_MV",
         }
         st.dataframe(
             names[[c for c in name_cols if c in names.columns]].rename(columns=rename),
@@ -255,6 +258,8 @@ def _render_m1(portfolio, m1) -> None:
 
     st.subheader("M1 IM totals by trading currency")
     st.caption(m1.cross_currency_note)
+    if getattr(m1, "usd_im_total", None) is not None:
+        st.caption(f"USD total IM (Σ IM_c / FX_perUSD): {m1.usd_im_total:,.4f}")
     ccy_rows = []
     for ccy, tot in m1.by_currency.items():
         ccy_rows.append(
@@ -266,12 +271,19 @@ def _render_m1(portfolio, m1) -> None:
                 "Market_Value_total": tot.market_value_total,
                 "MDR_total": tot.mdr_total,
                 "LR_ttl_total": tot.lr_ttl_total,
+                "Boxed_total": getattr(tot, "boxed_total", None),
                 "Default_Margin_Req": tot.im_total,
                 "notes": " | ".join(tot.notes or []),
             }
         )
     if ccy_rows:
         st.dataframe(pd.DataFrame(ccy_rows), width="stretch", hide_index=True)
+
+    try:
+        wf = build_m1_waterfall_data(m1, portfolio)
+        render_im_waterfall(wf)
+    except Exception as exc:  # visualization must not break the M1 page
+        st.warning(f"USD IM waterfall unavailable: {exc}")
 
     err_names = [x for x in m1.names if x.status == "error"]
     if err_names:
@@ -312,12 +324,13 @@ def _render_m1(portfolio, m1) -> None:
 
 
 def _render_m2(portfolio, m2) -> None:
-    """Detailed packaged-base and add-on composition for Method 2. No FX note."""
+    """Unified USD packaged-base and add-on composition for Method 2."""
     st.subheader("M2_CITI_19 results")
     st.caption(
-        "Packaged same-currency base, then add-ons on full notional V_i / G "
-        "(no (1 − base_rate) scaling). Currency Combined_Req is the sum of name IMs. "
-        "US/HK are developed; A-share is emerging. This classification is Method 2 only."
+        "Unified USD portfolio: Base + Liquidity + Position Concentration + "
+        "Sector Concentration + Volatility. Same-security long/short legs are not "
+        "netted. Prefer lots when present. USD = local / FX_perUSD. "
+        "Per-currency tables below show USD amounts attributed to that currency's legs."
     )
 
     asof = portfolio.requested_as_of.isoformat()
@@ -334,74 +347,98 @@ def _render_m2(portfolio, m2) -> None:
         st.session_state["last_snapshot_dir"] = str(run_dir)
         st.success(f"Snapshot written to `{run_dir}`.")
 
+    st.markdown("### Portfolio (USD)")
+    g1, g2, g3, g4 = st.columns(4)
+    g1.metric("USD Combined_Req", _fmt_num(m2.usd_im, 4))
+    g2.metric("USD GMV", _fmt_num(m2.usd_gmv, 4))
+    vs = (m2.usd_im / m2.usd_gmv) if (m2.usd_im is not None and m2.usd_gmv and m2.usd_gmv > 0) else None
+    g3.metric("Combined_Req / GMV", _fmt_pct(vs))
+    g4.metric("base_rate", _fmt_pct(m2.base_rate))
+    if m2.cross_currency_note:
+        st.caption(m2.cross_currency_note)
+
+    st.markdown("**Packaged base sources (unified USD)**")
+    binding = m2.m_raw_max
+    def _mark(value, label):
+        if value is None or binding is None:
+            return label
+        return f"{label}  ← max" if abs(value - binding) <= 1e-9 else label
+    src_rows = [
+        {
+            "item": _mark(m2.m_market, "M_market = M_DM + M_EM"),
+            "amount": m2.m_market,
+            "note": (
+                f"DM shock {0.25:.0%}/gains {0.50:.0%}: "
+                f"B={_fmt_num(m2.long_notional_dm, 4)}, S={_fmt_num(m2.short_notional_dm, 4)}, "
+                f"M_DM={_fmt_num(m2.m_dm, 4)}; "
+                f"EM shock {0.3125:.2%}/gains {0.25:.0%}: "
+                f"B={_fmt_num(m2.long_notional_em, 4)}, S={_fmt_num(m2.short_notional_em, 4)}, "
+                f"M_EM={_fmt_num(m2.m_em, 4)}"
+            ),
+        },
+        {
+            "item": _mark(m2.m_min, "M_min (minimum margin)"),
+            "amount": m2.m_min,
+            "note": (
+                f"0.125×G_DM + 0.188×G_EM; "
+                f"G_DM={_fmt_num(m2.gmv_dm, 4)}, G_EM={_fmt_num(m2.gmv_em, 4)}"
+            ),
+        },
+        {
+            "item": _mark(m2.m_conc, "M_conc (concentration shock)"),
+            "amount": m2.m_conc,
+            "note": "0.50 × max security-level absolute USD notional (sum of leg |MV|)",
+        },
+        {
+            "item": "max(M_market, M_min, M_conc)",
+            "amount": m2.m_raw_max,
+            "note": "",
+        },
+        {
+            "item": "m(r) × that max = M_base",
+            "amount": m2.m_base,
+            "note": (
+                f"r={_fmt_pct(m2.r)}, m(r)={m2.m_r:g}×"
+                + ("; no usable mkt_cap, m(r)=1.0×" if m2.no_usable_mkt_cap else "")
+            ),
+        },
+        {
+            "item": "base_rate = M_base / G_USD",
+            "amount": m2.base_rate,
+            "note": "each leg Base (Leg Base USD) = base_rate × Leg |MV| USD",
+        },
+    ]
+    st.dataframe(
+        pd.DataFrame(src_rows),
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "amount": st.column_config.NumberColumn("amount", format="%.6f"),
+        },
+    )
+    for note in m2.usd_notes or []:
+        st.caption(note)
+    if m2.sector_baskets:
+        st.markdown("**Sector baskets (unified USD)** — allocated to legs pro-rata by |MV| USD")
+        st.dataframe(pd.DataFrame(m2.sector_baskets), width="stretch", hide_index=True)
+
+    try:
+        wf = build_m2_waterfall_data(m2)
+        render_im_waterfall(wf)
+    except Exception as exc:  # visualization must not break the M2 page
+        st.warning(f"USD IM waterfall unavailable: {exc}")
+
     currencies = present_currencies(m2.currencies or list(m2.by_currency))
     for ccy in currencies:
         tot = m2.by_currency[ccy]
-        st.markdown(f"### {ccy}")
+        st.markdown(f"### {ccy} (USD attributed)")
         g1, g2, g3, g4 = st.columns(4)
-        g1.metric("Combined_Req", _fmt_num(tot.combined_req, 4))
-        g2.metric("GMV", _fmt_num(tot.gmv, 4))
+        g1.metric("Combined_Req (USD)", _fmt_num(tot.combined_req, 4))
+        g2.metric("GMV (USD)", _fmt_num(tot.gmv, 4))
         g3.metric("Combined_Req / GMV", _fmt_pct(tot.combined_req_vs_gmv))
-        g4.metric("base_rate", _fmt_pct(tot.base_rate))
-
-        st.markdown("**Packaged base sources**")
-        binding = tot.m_raw_max
-        def _mark(value, label):
-            if value is None or binding is None:
-                return label
-            return f"{label}  ← max" if abs(value - binding) <= 1e-9 else label
-        src_rows = [
-            {
-                "item": _mark(tot.m_market, "M_market (worst-case drawdown)"),
-                "amount": tot.m_market,
-                "note": (
-                    f"{tot.market_group}: shock {tot.shock_rate:.2%}, "
-                    f"Gains Factor {tot.gains_factor:.0%}; "
-                    f"B={_fmt_num(tot.long_notional, 4)}, S={_fmt_num(tot.short_notional, 4)}"
-                ),
-            },
-            {
-                "item": _mark(tot.m_min, "M_min (minimum margin)"),
-                "amount": tot.m_min,
-                "note": "0.125 G developed / 0.188 G emerging",
-            },
-            {
-                "item": _mark(tot.m_conc, "M_conc (concentration shock)"),
-                "amount": tot.m_conc,
-                "note": "0.50 × max V_i",
-            },
-            {
-                "item": "max(M_market, M_min, M_conc)",
-                "amount": tot.m_raw_max,
-                "note": "",
-            },
-            {
-                "item": "m(r) × that max = M_base",
-                "amount": tot.m_base,
-                "note": (
-                    f"r={_fmt_pct(tot.r)}, m(r)={tot.m_r:g}×"
-                    + ("; no usable mkt_cap, m(r)=1.0×" if tot.no_usable_mkt_cap else "")
-                ),
-            },
-            {
-                "item": "base_rate = M_base / G",
-                "amount": tot.base_rate,
-                "note": "each name base_i = base_rate × V_i",
-            },
-        ]
-        st.dataframe(
-            pd.DataFrame(src_rows),
-            width="stretch",
-            hide_index=True,
-            column_config={
-                "amount": st.column_config.NumberColumn("amount", format="%.6f"),
-            },
-        )
+        g4.metric("base_rate (portfolio)", _fmt_pct(tot.base_rate))
         for note in tot.notes:
             st.caption(note)
-        if tot.sector_baskets:
-            st.markdown("**Sector baskets in this currency** (allocated to names pro-rata by |MV|)")
-            st.dataframe(pd.DataFrame(tot.sector_baskets), width="stretch", hide_index=True)
 
         book_names = [n for n in m2.names if n.trading_currency == ccy]
         name_rows = []
@@ -409,44 +446,45 @@ def _render_m2(portfolio, m2) -> None:
             name_rows.append(
                 {
                     "canonical_id": n.canonical_id,
+                    "lot_id": getattr(n, "lot_id", None),
                     "industrial": n.industrial,
                     "sector_tag": n.sector_tag,
                     "residual_side": n.residual_side,
-                    "V_i": n.v_i,
+                    "Leg |MV| USD": n.v_i,
                     "residual_notional": n.residual_notional,
                     "d_i": n.d_i,
                     "HV90": n.hv90,
-                    "base_i": n.base_i,
-                    "A_liq": n.a_liq,
-                    "A_pos": n.a_pos,
-                    "A_vol": n.a_vol,
-                    "A_sector": n.a_sector,
-                    "IM_i": n.im,
-                    "IM / V_i": n.im_pct_of_v,
+                    "Leg Base USD": n.base_i,
+                    "Liquidity USD": n.a_liq,
+                    "Position USD": n.a_pos,
+                    "Volatility USD": n.a_vol,
+                    "Sector USD": n.a_sector,
+                    "Leg IM USD": n.im,
+                    "IM / Leg |MV| USD": n.im_pct_of_v,
                     "flags": " | ".join(n.flags or []),
                     "status": n.status,
                     "error": n.error,
                 }
             )
-        st.markdown(f"**Names in {ccy}** — add-ons on full V_i; IM_i = base_i + add-ons")
+        st.markdown(f"**Legs in {ccy}** — add-ons on full Leg |MV| USD; Leg IM USD = Leg Base USD + add-ons")
         st.dataframe(
             pd.DataFrame(name_rows),
             width="stretch",
             hide_index=True,
             column_config={
-                "V_i": st.column_config.NumberColumn("V_i", format="%.4f"),
+                "Leg |MV| USD": st.column_config.NumberColumn("Leg |MV| USD", format="%.4f"),
                 "residual_notional": st.column_config.NumberColumn(
-                    "V_i × (1 − base_rate) (info only, not the add-on base)", format="%.4f"
+                    "Leg |MV| USD × (1 − base_rate) (info only, not the add-on base)", format="%.4f"
                 ),
                 "d_i": st.column_config.NumberColumn("d_i (ADV90 days)", format="%.4f"),
                 "HV90": st.column_config.NumberColumn("HV90", format="%.4f"),
-                "base_i": st.column_config.NumberColumn("base_i", format="%.4f"),
-                "A_liq": st.column_config.NumberColumn("A_liq", format="%.4f"),
-                "A_pos": st.column_config.NumberColumn("A_pos", format="%.4f"),
-                "A_vol": st.column_config.NumberColumn("A_vol", format="%.4f"),
-                "A_sector": st.column_config.NumberColumn("A_sector (allocated)", format="%.4f"),
-                "IM_i": st.column_config.NumberColumn("IM_i", format="%.4f"),
-                "IM / V_i": st.column_config.NumberColumn("IM / V_i", format="%.2%"),
+                "Leg Base USD": st.column_config.NumberColumn("Leg Base USD", format="%.4f"),
+                "Liquidity USD": st.column_config.NumberColumn("Liquidity USD", format="%.4f"),
+                "Position USD": st.column_config.NumberColumn("Position USD", format="%.4f"),
+                "Volatility USD": st.column_config.NumberColumn("Volatility USD", format="%.4f"),
+                "Sector USD": st.column_config.NumberColumn("Sector USD (allocated)", format="%.4f"),
+                "Leg IM USD": st.column_config.NumberColumn("Leg IM USD", format="%.4f"),
+                "IM / Leg |MV| USD": st.column_config.NumberColumn("IM / Leg |MV| USD", format="%.2%"),
             },
         )
         ok_sum = sum((n.im or 0.0) for n in book_names if n.status == "ok" and n.im is not None)
@@ -455,11 +493,11 @@ def _render_m2(portfolio, m2) -> None:
                 f"{ccy}: name IM sum {_fmt_num(ok_sum)} does not equal Combined_Req {_fmt_num(tot.combined_req)}."
             )
         else:
-            st.caption(f"{ccy} Combined_Req equals the sum of name IMs ({_fmt_num(ok_sum, 4)}).")
+            st.caption(f"{ccy} Combined_Req equals the sum of leg IMs ({_fmt_num(ok_sum, 4)}).")
 
     err_names = [x for x in m2.names if x.status == "error"]
     if err_names:
-        st.warning("Some names have no IM (for example a missing signed_mv). See the error column.")
+        st.warning("Some legs have no IM (for example missing FX or signed_mv). See the error column.")
         st.table(pd.DataFrame([{"canonical_id": x.canonical_id, "error": x.error} for x in err_names]))
 
     with st.expander("M2_CITI_19 parameters used", expanded=False):
@@ -483,10 +521,12 @@ def _render_m2(portfolio, m2) -> None:
         m2_notes.extend(row.flags or [])
     for tot in m2.by_currency.values():
         m2_notes.extend(tot.notes or [])
+    m2_notes.extend(m2.usd_notes or [])
     if m2_notes:
         with st.expander("M2 notes and flags"):
             for note in dict.fromkeys(m2_notes):
                 st.write(f"- {note}")
+
 
 
 

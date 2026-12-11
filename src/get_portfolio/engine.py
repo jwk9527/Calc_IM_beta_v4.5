@@ -34,7 +34,7 @@ from get_portfolio.models import (
     UnderlyingMetrics,
     normalize_industrial,
 )
-from get_portfolio.tickers import ParsedTicker, parse_ticker
+from get_portfolio.tickers import ParsedTicker, entered_parent_country, parse_ticker
 
 CROSS_CURRENCY_NOTE = (
     "A cross-currency portfolio total is not computed because the contract / reporting "
@@ -90,6 +90,7 @@ def build_portfolio(
                     quantity=lot.quantity,
                     signed_shares=lot.signed_shares,
                     requested_as_of=as_of,
+                    parent_country=_entered_parent(lot),
                     status="error",
                     error=err or "Could not parse ticker.",
                 )
@@ -231,6 +232,26 @@ def _fetch_one(parsed: ParsedTicker, as_of: date, *, force_refresh: bool) -> dic
         return {"error": str(exc), "notes": notes}
 
 
+def _entered_parent(lot: PositionInput) -> str | None:
+    """Entered market as parent_country when it conflicts with the ticker's venue suffix.
+
+    Example: 981.HK entered with market=CN (BBG parent = mainland China) lists in HK,
+    so listing market stays HK and parent_country becomes CN. None otherwise, which
+    keeps the existing listing-market default for parent_country.
+    """
+    try:
+        return entered_parent_country(lot.ticker, lot.market)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _combine_parent_country(group: list[NameMetrics]) -> str | None:
+    for x in group:
+        if x.parent_country not in (None, ""):
+            return x.parent_country
+    return None
+
+
 def _error_lot(
     lot: PositionInput, parsed: ParsedTicker, as_of: date, error: str, notes: list[str]
 ) -> NameMetrics:
@@ -247,6 +268,7 @@ def _error_lot(
         signed_shares=lot.signed_shares,
         requested_as_of=as_of,
         industrial=lot.industrial,
+        parent_country=_entered_parent(lot),
         status="error",
         error=error,
         notes=list(notes),
@@ -297,6 +319,7 @@ def _lot_from_fetch(
         hv60_error=payload.get("hv60_error"),
         hv90_error=payload.get("hv90_error"),
         industrial=lot.industrial,
+        parent_country=_entered_parent(lot),
         vol_price_adjust=payload.get("vol_price_adjust"),
         price_source=payload.get("price_source"),
         vol_source=payload.get("vol_source"),
@@ -375,6 +398,7 @@ def _aggregate_underlyings(lots: list[NameMetrics]) -> list[UnderlyingMetrics]:
                     mkt_cap_is_historical=None,
                     mkt_cap_error=None,
                     lot_count=len(group),
+                    parent_country=_combine_parent_country(group),
                     notes=[],
                     status="error",
                     error="; ".join(x.error for x in group if x.error),
@@ -440,7 +464,9 @@ def _aggregate_underlyings(lots: list[NameMetrics]) -> list[UnderlyingMetrics]:
                 mkt_cap_source=sample.mkt_cap_source,
                 mkt_cap_is_historical=sample.mkt_cap_is_historical,
                 mkt_cap_error=sample.mkt_cap_error,
-                parent_country=getattr(sample, "parent_country", None),
+                parent_country=(
+                    getattr(sample, "parent_country", None) or _combine_parent_country(ok)
+                ),
                 DR_hedge_flag=getattr(sample, "DR_hedge_flag", 0),
                 DR_pair_id=getattr(sample, "DR_pair_id", None),
                 DR_leg=getattr(sample, "DR_leg", None),

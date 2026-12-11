@@ -83,8 +83,19 @@ def _signed_mv_map(portfolio: PortfolioResult) -> dict[str, UnderlyingMetrics]:
 
 
 def _name_row(m1_name: M1NameResult, underlying: UnderlyingMetrics | None) -> NameCombinedReq:
-    signed_mv = underlying.signed_mv if underlying is not None else None
-    abs_mv = None if signed_mv is None else abs(signed_mv)
+    # Prefer the M1 leg's own |MV| so pre-pairing long+short lots are not collapsed
+    # through a netted underlying signed_mv.
+    if m1_name.market_value is not None:
+        abs_mv = float(m1_name.market_value)
+        if m1_name.residual_side == "short":
+            signed_mv = -abs_mv
+        elif m1_name.residual_side == "long":
+            signed_mv = abs_mv
+        else:
+            signed_mv = 0.0
+    else:
+        signed_mv = underlying.signed_mv if underlying is not None else None
+        abs_mv = None if signed_mv is None else abs(signed_mv)
     im = m1_name.im if m1_name.status == "ok" else None
     return NameCombinedReq(
         trading_currency=m1_name.trading_currency,

@@ -1,4 +1,4 @@
-from get_portfolio.tickers import parse_ticker
+from get_portfolio.tickers import entered_parent_country, parse_ticker
 
 
 def test_us_forms():
@@ -35,10 +35,31 @@ def test_a_share_venues():
     assert inferred.canonical_id == "600519.SH"
 
 
-def test_market_hint_conflict():
-    try:
-        parse_ticker("AAPL.US", "HK")
-    except ValueError as exc:
-        assert "suffix implies" in str(exc)
-    else:
-        raise AssertionError("expected conflict")
+def test_market_hint_conflict_uses_suffix_listing():
+    # A conflicting market input no longer blocks parsing; the venue suffix wins.
+    p = parse_ticker("AAPL.US", "HK")
+    assert p.market == "US"
+    assert p.canonical_id == "AAPL.US"
+    assert p.trading_currency == "USD"
+
+
+def test_981_hk_with_market_cn_is_hk_listing():
+    p = parse_ticker("981.HK", "CN")
+    assert p.market == "HK"
+    assert p.canonical_id == "00981.HK"
+    assert p.exchange == "HKEX"
+    assert p.exchange_region == "Hong Kong"
+    assert p.trading_currency == "HKD"
+    assert p.yfinance_symbol == "0981.HK"
+    assert entered_parent_country("981.HK", "CN") == "CN"
+    assert entered_parent_country("981.HK", "china") == "CN"
+
+
+def test_entered_parent_country_only_on_suffix_conflict():
+    assert entered_parent_country("981.HK", "HK") is None
+    assert entered_parent_country("981.HK", None) is None
+    assert entered_parent_country("981.HK", "") is None
+    assert entered_parent_country("688981", "CN") is None
+    assert entered_parent_country("BABA", "CN") is None
+    assert entered_parent_country("BABA.US", "CN") == "CN"
+    assert entered_parent_country("600519.SH", "HK") == "HK"

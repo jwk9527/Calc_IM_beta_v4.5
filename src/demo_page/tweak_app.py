@@ -14,8 +14,9 @@ from demo_page.session_book import book_fingerprint, current_portfolio, render_m
 from get_portfolio.rebuild import rebuild_portfolio_from_quantities, _usable_close
 from get_portfolio.tweak import (
     QTY_STEP,
-    apply_qty_step,
+    apply_qty_step_bounded,
     apply_weight_step,
+    clamp_qty_to_initial_side,
     clamp_weight,
     currency_sleeves,
     initial_qty_from_book,
@@ -27,8 +28,10 @@ from rule_match.method_2_citi_19.engine import present_currencies
 
 # Isolated session keys: visiting one page must not overwrite the other.
 QTY_SHARES = "tweak_qty_shares"
+QTY_INITIAL = "tweak_qty_initial_shares"
 QTY_FINGERPRINT = "tweak_qty_fingerprint"
 QTY_EDITOR_NONCE = "tweak_qty_editor_nonce"
+QTY_CLAMP_NOTE = "tweak_qty_clamp_note"
 
 WGT_WEIGHTS = "tweak_wgt_weights"
 WGT_NAV = "tweak_wgt_nav"
@@ -68,14 +71,27 @@ def _mv_flag(close) -> str:
 def _ensure_qty_state(portfolio) -> None:
     fp = book_fingerprint(portfolio)
     prev_fp = st.session_state.get(QTY_FINGERPRINT)
+    initials = initial_qty_from_book(portfolio)
     if prev_fp == fp and isinstance(st.session_state.get(QTY_SHARES), dict):
+        st.session_state[QTY_INITIAL] = initials
         return
     prev = st.session_state.get(QTY_SHARES) or {}
-    first_init = initial_qty_from_book(portfolio) if prev_fp is None and not prev else None
+    first_init = initials if prev_fp is None and not prev else None
     ids = [u.canonical_id for u in portfolio.underlyings]
-    st.session_state[QTY_SHARES] = remap_values(prev, ids, first_init=first_init)
+    remapped = remap_values(prev, ids, first_init=first_init)
+    clamped_shares: dict[str, float] = {}
+    notes: list[str] = []
+    for cid, qty in remapped.items():
+        new_qty, was = clamp_qty_to_initial_side(qty, initials.get(cid, 0.0))
+        clamped_shares[cid] = new_qty
+        if was:
+            notes.append(f"{cid}: qty clamped to initial side (cannot flip sign / open from 0).")
+    st.session_state[QTY_SHARES] = clamped_shares
+    st.session_state[QTY_INITIAL] = initials
     st.session_state[QTY_FINGERPRINT] = fp
     st.session_state[QTY_EDITOR_NONCE] = int(st.session_state.get(QTY_EDITOR_NONCE) or 0) + 1
+    if notes:
+        st.session_state[QTY_CLAMP_NOTE] = " ".join(dict.fromkeys(notes))
 
 
 def _ensure_weight_state(portfolio) -> None:
@@ -154,18 +170,32 @@ def _weight_table(portfolio, weights: dict[str, float], nav_by_ccy: dict[str, fl
 
 def _sync_qty_from_editor(edited: pd.DataFrame) -> None:
     shares = dict(st.session_state[QTY_SHARES])
+    initials = st.session_state.get(QTY_INITIAL) or {}
+    notes: list[str] = []
     changed = False
+    need_rerun = False
     for rec in edited.to_dict(orient="records"):
         cid = rec["canonical_id"]
         try:
             qty = float(rec["signed_qty"])
         except (TypeError, ValueError):
             continue
-        if shares.get(cid) != qty:
-            shares[cid] = qty
+        clamped, was = clamp_qty_to_initial_side(qty, initials.get(cid, 0.0))
+        if was:
+            notes.append(f"{cid}: qty clamped to initial side (cannot flip sign / open from 0).")
+            need_rerun = True
+        if shares.get(cid) != clamped:
+            shares[cid] = clamped
             changed = True
     if changed:
         st.session_state[QTY_SHARES] = shares
+    if notes:
+        st.session_state[QTY_CLAMP_NOTE] = " ".join(dict.fromkeys(notes))
+        st.session_state[QTY_EDITOR_NONCE] = int(st.session_state.get(QTY_EDITOR_NONCE) or 0) + 1
+        st.rerun()
+    elif need_rerun:
+        st.session_state[QTY_EDITOR_NONCE] = int(st.session_state.get(QTY_EDITOR_NONCE) or 0) + 1
+        st.rerun()
 
 
 def _sync_weight_from_editor(edited: pd.DataFrame) -> None:
@@ -220,7 +250,9 @@ def render_qty() -> None:
     st.caption(
         "Step 4 · quantity tweak workspace. Long/short is the sign of signed shares. "
         "Edit a cell (step 100) or select a name and use the buttons (±100). "
-        "This page does not use weights or a cash sleeve, and it does not share state with Step 5."
+        "Qty cannot flip the locked book's initial side: long stays ≥ 0, short stays ≤ 0, "
+        "initial 0 stays 0. This page does not use weights or a cash sleeve, and it does not "
+        "share state with Step 5."
     )
     portfolio = current_portfolio()
     if portfolio is None:
@@ -257,6 +289,9 @@ def render_qty() -> None:
         key=f"tweak_qty_editor_{nonce}",
     )
     _sync_qty_from_editor(edited)
+    pending_note = st.session_state.get(QTY_CLAMP_NOTE)
+    if pending_note:
+        st.info(pending_note)
 
     ids = list(df["canonical_id"])
     labels = {row.canonical_id: f"{row.ticker} ({row.trading_currency})" for row in df.itertuples()}
@@ -279,9 +314,17 @@ def render_qty() -> None:
             st.warning("Select a row first.")
         else:
             cur = float(st.session_state[QTY_SHARES].get(selected, 0.0))
-            st.session_state[QTY_SHARES][selected] = apply_qty_step(cur, 1 if up else -1)
+            initial = float((st.session_state.get(QTY_INITIAL) or {}).get(selected, 0.0))
+            new_qty, clamped = apply_qty_step_bounded(cur, 1 if up else -1, initial)
+            st.session_state[QTY_SHARES][selected] = new_qty
+            if clamped:
+                st.session_state[QTY_CLAMP_NOTE] = (
+                    f"{selected}: qty clamped to initial side (cannot flip sign / open from 0)."
+                )
             _bump(QTY_EDITOR_NONCE)
             st.rerun()
+
+    st.session_state.pop(QTY_CLAMP_NOTE, None)
 
     rebuilt = rebuild_portfolio_from_quantities(portfolio, st.session_state[QTY_SHARES])
     currencies = present_currencies(rebuilt.currencies or [])

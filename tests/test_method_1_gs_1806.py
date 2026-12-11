@@ -168,8 +168,8 @@ def _underlying(**kwargs) -> UnderlyingMetrics:
     return UnderlyingMetrics(**base)
 
 
-def test_netting_long_plus_short_uses_residual_side_and_net_qty():
-    # 1000 long + 200 short → residual long 800; MDR 25%; L_days = 800/200 = 4.
+def test_underlyings_fallback_when_lots_empty_uses_each_underlying_leg():
+    # Compatibility: fixtures with lots=[] still run via underlyings-as-lots.
     u = _underlying()
     book = PortfolioResult(
         requested_as_of=date(2026, 11, 20),
@@ -186,11 +186,9 @@ def test_netting_long_plus_short_uses_residual_side_and_net_qty():
     assert row.abs_net_shares == 800
     assert row.market_value == pytest.approx(8_000.0)
     assert row.mdr_rate == 0.25
-    assert row.l_days == pytest.approx(4.0)
-    assert row.l_days == pytest.approx(u.s_lq_days60)
+    assert row.l_days == pytest.approx(4.0)  # recomputed 800/200, not copied s_lq
     assert row.im is not None and row.im > 0
 
-    # Residual short: MDR flips to 20%.
     short_book = PortfolioResult(
         requested_as_of=date(2026, 11, 20),
         lots=[],
@@ -214,11 +212,12 @@ def test_l_days_uses_provided_adv60_and_matches_s_lq_days60():
         net_signed_shares=q,
         close=10.0,
         adv60=adv,
-        s_lq_days60=expected,
+        s_lq_days60=999.0,  # intentionally wrong netted copy; must be ignored
         trading_currency="USD",
     )
     assert result.l_days == expected
-    assert result.s_lq_days60 == expected
+    assert result.s_lq_days60 == expected  # stores recomputed L
+    assert result.l_days != 999.0
     assert result.l_days != q / 60.0  # must not invent a 60-day zero-fill ADV
 
 
@@ -244,3 +243,174 @@ def test_missing_adv60_sets_visible_error_and_leaves_lr_im_empty():
     # MDR inputs that were available are still shown for diagnosis.
     assert result.market_value == pytest.approx(10_000.0)
     assert result.mdr_rate == 0.25
+
+
+
+def _lot(
+    *,
+    lot_id: str,
+    canonical_id: str,
+    market: str,
+    currency: str,
+    signed: float,
+    close: float,
+    adv60: float | None,
+    fx: float | None = None,
+    DR_hedge_flag=0,
+    DR_pair_id=None,
+    DR_leg=None,
+    DR_ratio=None,
+) -> NameMetrics:
+    abs_q = abs(signed)
+    return NameMetrics(
+        lot_id=lot_id,
+        input_ticker=canonical_id,
+        canonical_id=canonical_id,
+        market=market,
+        exchange=market,
+        exchange_region="test",
+        trading_currency=currency,
+        side="short" if signed < 0 else "long",
+        quantity=abs_q,
+        signed_shares=signed,
+        requested_as_of=date(2026, 11, 20),
+        used_as_of=date(2026, 11, 20),
+        close=close,
+        signed_mv=signed * close,
+        adv60=adv60,
+        s_lq_days60=(abs_q / adv60) if adv60 and adv60 > 0 else None,
+        FX_perUSD=fx,
+        DR_hedge_flag=DR_hedge_flag,
+        DR_pair_id=DR_pair_id,
+        DR_leg=DR_leg,
+        DR_ratio=DR_ratio,
+        status="ok",
+    )
+
+
+def test_lots_same_canonical_opposite_sides_charge_mdr_on_own_side():
+    long_lot = _lot(
+        lot_id="L1", canonical_id="VOD.US", market="US", currency="USD",
+        signed=1_000.0, close=10.0, adv60=1_000_000.0, fx=1.0,
+    )
+    short_lot = _lot(
+        lot_id="S1", canonical_id="VOD.US", market="US", currency="USD",
+        signed=-2_000.0, close=10.0, adv60=1_000_000.0, fx=1.0,
+    )
+    # Netted underlying would be -1000; M1 must still read both lots.
+    underlying_net = _underlying(
+        canonical_id="VOD.US",
+        net_signed_shares=-1_000.0,
+        signed_mv=-10_000.0,
+        abs_net_shares=1_000.0,
+        close=10.0,
+        adv60=1_000_000.0,
+        s_lq_days60=0.001,
+    )
+    book = PortfolioResult(
+        requested_as_of=date(2026, 11, 20),
+        lots=[long_lot, short_lot],
+        underlyings=[underlying_net],
+        by_currency={},
+        mixed_currency=False,
+        currencies=["USD"],
+        parameters={},
+    )
+    m1 = apply_method_1_gs_1806(book)
+    assert len(m1.names) == 2
+    by_side = {r.residual_side: r for r in m1.names}
+    assert by_side["long"].mdr_rate == 0.25
+    assert by_side["long"].mdr_amount == pytest.approx(2_500.0)
+    assert by_side["short"].mdr_rate == 0.20
+    assert by_side["short"].mdr_amount == pytest.approx(4_000.0)
+    # Boxed: hedged long 1000*10*2% + excess short 1000*10*30% = 200 + 3000
+    boxed = sum(float(r.boxed_amount or 0) for r in m1.names)
+    assert boxed == pytest.approx(3_200.0)
+    assert sum(r.im for r in m1.names) == pytest.approx(9_700.0)
+    assert m1.by_currency["USD"].gmv_total == pytest.approx(30_000.0)
+    assert m1.usd_im_total == pytest.approx(9_700.0)
+
+
+def test_adv60_zero_sets_lr_to_full_mv_blank_still_errors():
+    zero = compute_name_im(
+        market="US",
+        net_signed_shares=100.0,
+        close=10.0,
+        adv60=0.0,
+        trading_currency="USD",
+        canonical_id="ZERO.US",
+    )
+    assert zero.status == "ok"
+    assert zero.market_value == pytest.approx(1_000.0)
+    assert zero.mdr_amount == pytest.approx(250.0)
+    assert zero.lr_ttl == pytest.approx(1_000.0)
+    assert zero.im == pytest.approx(1_250.0)
+
+    blank = compute_name_im(
+        market="US",
+        net_signed_shares=100.0,
+        close=10.0,
+        adv60=None,
+        s_lq_days60=None,
+        trading_currency="USD",
+        canonical_id="BLANK.US",
+    )
+    assert blank.status == "error"
+    assert blank.lr_ttl is None
+    assert blank.im is None
+
+
+def test_dr_pair_9988_baba_boxed_allocated_to_hkd_and_usd_total():
+    ord_lot = _lot(
+        lot_id="9988",
+        canonical_id="09988.HK",
+        market="HK",
+        currency="HKD",
+        signed=8_000.0,
+        close=83.75,
+        adv60=78_212_576.55,
+        fx=7.9,
+        DR_hedge_flag=1,
+        DR_pair_id="BABA_9988",
+        DR_leg="ORD",
+        DR_ratio=8.0,
+    )
+    dr_lot = _lot(
+        lot_id="BABA",
+        canonical_id="BABA.US",
+        market="US",
+        currency="USD",
+        signed=-1_000.0,
+        close=85.38,
+        adv60=10_203_220.03333333,
+        fx=1.0,
+        DR_hedge_flag=1,
+        DR_pair_id="BABA_9988",
+        DR_leg="DR",
+        DR_ratio=8.0,
+    )
+    book = PortfolioResult(
+        requested_as_of=date(2026, 11, 20),
+        lots=[ord_lot, dr_lot],
+        underlyings=[],
+        by_currency={},
+        mixed_currency=True,
+        currencies=["HKD", "USD"],
+        parameters={},
+    )
+    m1 = apply_method_1_gs_1806(book)
+    by_id = {r.canonical_id: r for r in m1.names}
+    # Fully paired in ordinary equiv: min(8000, 1000*8)=8000 → all ORD long hedged.
+    assert by_id["09988.HK"].boxed_amount == pytest.approx(33_500.0)
+    assert by_id["BABA.US"].boxed_amount == pytest.approx(0.0)
+    # MDR: HK long 30% of 670000 = 201000; US short 20% of 85380 = 17076; LR ~0
+    assert by_id["09988.HK"].mdr_amount == pytest.approx(201_000.0)
+    assert by_id["BABA.US"].mdr_amount == pytest.approx(17_076.0)
+    hkd_im = by_id["09988.HK"].im
+    usd_im = by_id["BABA.US"].im
+    assert hkd_im == pytest.approx(201_000.0 + 33_500.0)
+    assert usd_im == pytest.approx(17_076.0)
+    assert m1.by_currency["HKD"].im_total == pytest.approx(hkd_im)
+    assert m1.by_currency["USD"].im_total == pytest.approx(usd_im)
+    assert m1.usd_im_total == pytest.approx(hkd_im / 7.9 + usd_im / 1.0)
+

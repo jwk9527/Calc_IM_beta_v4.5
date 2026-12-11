@@ -12,11 +12,14 @@ from get_portfolio.models import NameMetrics, PortfolioResult, UnderlyingMetrics
 from get_portfolio.rebuild import rebuild_portfolio_from_quantities
 from get_portfolio.tweak import (
     apply_qty_step,
+    apply_qty_step_bounded,
     apply_weight_step,
+    clamp_qty_to_initial_side,
     clamp_weight,
     currency_sleeves,
     initial_qty_from_book,
     remap_values,
+    rebuild_from_weights,
     weights_to_signed_shares,
     zeros_for_book,
 )
@@ -227,10 +230,22 @@ def test_rebuild_updates_size_fields_and_preserves_market_fields():
 
 
 def test_qty_buttons_and_manual_values():
+    # Raw helper still steps across zero (not used by Step 4 after sign-lock).
     assert apply_qty_step(50.0, 1) == 150.0
     assert apply_qty_step(50.0, -1) == -50.0
     assert apply_qty_step(-30.0, 1) == 70.0
     assert apply_qty_step(0.0, -1) == -100.0
+
+    # Step 4 Qty path: clamp to the locked book's initial side.
+    assert clamp_qty_to_initial_side(-10.0, 50.0) == (0.0, True)
+    assert clamp_qty_to_initial_side(10.0, -50.0) == (0.0, True)
+    assert clamp_qty_to_initial_side(25.0, 0.0) == (0.0, True)
+    assert clamp_qty_to_initial_side(-25.0, 0.0) == (0.0, True)
+    assert apply_qty_step_bounded(50.0, -1, 100.0) == (0.0, True)
+    assert apply_qty_step_bounded(-30.0, 1, -100.0) == (0.0, True)
+    assert apply_qty_step_bounded(0.0, -1, 0.0) == (0.0, True)
+    assert apply_qty_step_bounded(150.0, 1, 100.0) == (250.0, False)
+    assert apply_qty_step_bounded(-150.0, -1, -100.0) == (-250.0, False)
 
     locked = _locked_book()
     # Manual typed value (not a multiple of 100) is accepted as-is.
@@ -355,3 +370,22 @@ def test_figures_helper_pairs_m1_gmv_and_runs_registered_methods():
     usd_req, usd_gmv, usd_vs = m1_figures["USD"]
     assert usd_gmv == pytest.approx(abs(1_000 * 100) + abs(-400 * 50))
     assert usd_vs == pytest.approx(usd_req / usd_gmv)
+
+def test_qty_sign_lock_does_not_affect_weight_rebuild_path():
+    """Weight page still goes through rebuild_from_weights → rebuild_portfolio_from_quantities."""
+    locked = _locked_book()
+    # AAPL initial long 1000; weight path may imply a short if weight negative.
+    shares = weights_to_signed_shares(
+        locked,
+        {"AAPL.US": -0.5, "MSFT.US": 0.0, "00700.HK": 0.0, "MISS.US": 0.0},
+        {"USD": 100_000.0, "HKD": 10_000.0},
+    )
+    assert shares["AAPL.US"] < 0  # weight path may flip side
+    rebuilt = rebuild_from_weights(
+        locked,
+        {"AAPL.US": -0.5, "MSFT.US": 0.0, "00700.HK": 0.0, "MISS.US": 0.0},
+        {"USD": 100_000.0, "HKD": 10_000.0},
+    )
+    apple = next(u for u in rebuilt.underlyings if u.canonical_id == "AAPL.US")
+    assert apple.net_signed_shares < 0
+

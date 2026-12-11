@@ -53,6 +53,8 @@ class M1NameResult:
     lr_ttl: float | None
     im: float | None
     im_pct_of_mv: float | None
+    boxed_amount: float | None = 0.0
+    lot_id: str | None = None
     status: str = "ok"
     error: str | None = None
     notes: list[str] = field(default_factory=list)
@@ -78,6 +80,8 @@ class M1CurrencyTotal:
     mdr_total: float | None
     lr_ttl_total: float | None
     im_total: float | None
+    boxed_total: float | None = None
+    gmv_total: float | None = None
     notes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -97,6 +101,8 @@ class M1Result:
     currencies: list[str]
     parameters: dict[str, Any]
     cross_currency_note: str = ""
+    usd_im_total: float | None = None
+    usd_notes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -107,6 +113,8 @@ class M1Result:
             "currencies": list(self.currencies),
             "parameters": self.parameters,
             "cross_currency_note": self.cross_currency_note,
+            "usd_im_total": self.usd_im_total,
+            "usd_notes": list(self.usd_notes or []),
         }
 
     @classmethod
@@ -122,4 +130,6 @@ class M1Result:
             currencies=list(payload.get("currencies") or []),
             parameters=dict(payload.get("parameters") or {}),
             cross_currency_note=payload.get("cross_currency_note") or "",
+            usd_im_total=payload.get("usd_im_total"),
+            usd_notes=list(payload.get("usd_notes") or []),
         )
